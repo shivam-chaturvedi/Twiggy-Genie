@@ -10,3 +10,6 @@ seed.py
 *.db
 *.pyc
 .gitignore
+.agents/
+.aider-desk/
+.claude/

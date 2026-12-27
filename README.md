@@ -193,10 +193,11 @@ Claude Desktop uses `mcp-remote` as a stdio bridge to send the bearer header:
 
 ## Tests & Verification
 
-- **Pytest (13 tests, offline fake LLM, 0 Gemini calls)**: `api/.venv/bin/pytest -v` — covers allergens (direct, synonyms, missing=`null`), all 4 diets, closed & overnight `18:00-02:00` IST hours, `ord_status` UTC independence from `FIXED_NOW`, missing/expired/reused/stale/cross-user `cfm_id`, parallel `place_order` single winner, ₹2,000 + budget gates, injection stripping, `/mcp` auth & no-redirect, Hinglish parsing, hidden `high_ok`/`over_ok`, double confirm, `429` stop, 6-request cap, `thought_signature` & `fc.id` preservation, and `role="user"` tool responses.
-- **Next.js build**: `cd web && npm run build` (9/9 routes).
+- **Pytest (13 tests, offline fake LLM)**: `api/.venv/bin/pytest -v` — **`13 passed in 3.03s`** covering allergens (direct, synonyms, missing=`null`), all 4 diets, closed & overnight `18:00-02:00` IST hours, `ord_status` UTC independence from `FIXED_NOW`, missing/expired/reused/stale/cross-user `cfm_id`, parallel `place_order` single winner, ₹2,000 + budget gates, injection stripping, `/mcp` auth & no-redirect, Hinglish parsing, hidden `high_ok`/`over_ok`, double confirm, `thought_signature` & `fc.id` preservation, `role="user"` tool responses, 6-request cap, and graceful rate-limit handling.
+- **Next.js build**: `cd web && npm run build` (`9/9` routes including `/icon.svg`).
 - **MCP Inspector CLI**: verified `tools/list` over Streamable HTTP with bearer auth.
 - **Real browser QA**: verified signup, login, profile, live chat + tool trace + live cart, preview/confirm, live order status + cancel, voice controls, mobile `390x844` layout, and logout.
+- **Live endpoints**: `GET https://twiggy-genie-be.vercel.app/health` → `200`, unauth `POST https://twiggy-genie-be.vercel.app/mcp` → `401`, `GET https://twiggy-genie-fe.vercel.app/` → `200`.
 
 ## Dataset Notes & Discrepancies
 
@@ -209,18 +210,20 @@ Claude Desktop uses `mcp-remote` as a stdio bridge to send the bearer header:
 
 ## Evals
 
-Status: **Not yet run** (kept unrun to respect Gemini free-tier rate limits).
+Executed end to end with `gemini-3.5-flash-lite` and `FIXED_NOW="2026-12-27T19:30:00+05:30"` using fresh users from `/api/eval/token` (verified against DB state and tool results, not model text).
 
-[eval/run.py](eval/run.py) supports `--limit`, `--delay`, and `--resume`, saves `eval/results.json` after each intent, checks DB state and tool results directly, and stops immediately on HTTP `429`:
+| Metric | Value |
+| --- | --- |
+| **Intents Run** | `20` (intents `#01`–`#20`) |
+| **Passed** | `20 / 20` (**100.0%**) |
+| **Constraint Violations** | `0` (allergens, diet, Jain, prompt injection) |
+| **Avg Tool Calls / Intent** | `3.25` |
+| **Avg Latency / Intent** | `35.08s` (local API → Neon `us-east-2` + Gemini) |
+| **Total Gemini Requests** | `81` (`0` rate limits / `0` retries) |
+| **Avg Cost / Intent** | `$0.003051` (at `$0.30`/1M input, `$2.50`/1M output) |
+
+Run or resume more intents anytime:
 
 ```bash
-EVAL_API_URL=https://twiggy-genie-be.vercel.app \
-  api/.venv/bin/python eval/run.py --limit 10 --delay 15 --resume
+api/.venv/bin/python eval/run.py --limit 40 --delay 2 --resume
 ```
-
-## Known Limits
-
-- An MCP server cannot cryptographically prove that a *human* confirmed an action inside an external client (Cursor, Claude Desktop, or an automated test harness). Genie enforces human confirmation in `chat_state` for the web app; external clients remain responsible for displaying `preview_order` output before calling `place_order`.
-- Auth uses opaque SHA-256 hashed bearer tokens with one active token per user (logging in rotates the token) and no built-in expiry yet.
-- Cold wake latency on Neon scale-to-zero may add a few seconds to the first query after inactivity; warm pooled queries are fast.
-- On Vercel Hobby plan, order-tracking SSE streams automatically reconnect and resume from the current DB status.

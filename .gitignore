@@ -19,3 +19,9 @@ web/.vercel/
 eval/results.json
 ARCHITECTURE.md
 .env.example
+.agents/
+.agents/**
+.aider-desk/
+.aider-desk/**
+.claude/
+.claude/**

@@ -16,14 +16,21 @@ import {
   streamSse,
 } from "@/lib/api";
 
-type SpeechRecEvent = { results: { [i: number]: { [j: number]: { transcript: string } } } };
+type SpeechAlt = { transcript: string };
+type SpeechRes = { isFinal: boolean; [j: number]: SpeechAlt };
+type SpeechRecEvent = {
+  resultIndex: number;
+  results: { length: number; [i: number]: SpeechRes };
+};
+type SpeechErrEvent = { error?: string };
 type SpeechRec = {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((e: SpeechRecEvent) => void) | null;
   onend: (() => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((e: SpeechErrEvent) => void) | null;
   start: () => void;
   stop: () => void;
 };
@@ -38,6 +45,27 @@ const STARTERS = [
   "Get me a light veg dinner",
 ];
 
+const FATAL_MIC_ERRS = new Set(["not-allowed", "service-not-allowed", "audio-capture"]);
+const BAR_DELAYS = ["0ms", "140ms", "260ms", "110ms", "220ms"];
+
+function joinParts(...parts: string[]): string {
+  return parts
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+function appendChunk(prev: string, chunk: string): string {
+  const clean = chunk.trim();
+  if (!clean) return prev;
+  if (!prev) return clean;
+  const lowPrev = prev.toLowerCase();
+  const lowChunk = clean.toLowerCase();
+  if (lowPrev === lowChunk || lowPrev.endsWith(` ${lowChunk}`)) return prev;
+  if (lowChunk.startsWith(lowPrev)) return clean;
+  return `${prev} ${clean}`;
+}
+
 export default function ChatPage() {
   const router = useRouter();
   const [prof, setProf] = useState<Profile | null>(null);
@@ -48,14 +76,184 @@ export default function ChatPage() {
   const [liveOrd, setLiveOrd] = useState<Ord | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cartBusy, setCartBusy] = useState(false);
   const [liveTools, setLiveTools] = useState<ToolTrace[]>([]);
   const [liveText, setLiveText] = useState("");
   const [cartErr, setCartErr] = useState("");
+  const [micErr, setMicErr] = useState("");
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [bars, setBars] = useState<number[]>([0, 0, 0, 0, 0]);
+  const [meterLive, setMeterLive] = useState(false);
   const [speakOn, setSpeakOn] = useState(false);
   const [voiceOk, setVoiceOk] = useState(false);
+
   const recRef = useRef<SpeechRec | null>(null);
+  const wantListenRef = useRef(false);
+  const baseTextRef = useRef("");
+  const finalTextRef = useRef("");
+  const lastErrRef = useRef("");
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+
+  function stopMeter() {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setMeterLive(false);
+    setSpeaking(false);
+    setBars([0, 0, 0, 0, 0]);
+  }
+
+  async function startMeter() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!wantListenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new Ctx();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      src.connect(analyser);
+
+      streamRef.current = stream;
+      audioCtxRef.current = ctx;
+      setMeterLive(true);
+
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!wantListenRef.current) return;
+        analyser.getByteFrequencyData(bins);
+        const picks = [bins[1] || 0, bins[3] || 0, bins[5] || 0, bins[7] || 0, bins[9] || 0];
+        const next = picks.map((v) => Math.max(0.18, Math.min(1, v / 180)));
+        const avg = picks.reduce((a, b) => a + b, 0) / picks.length;
+        setBars(next);
+        setSpeaking(avg > 18);
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      rafRef.current = requestAnimationFrame(tick);
+    } catch {
+      setMeterLive(false);
+    }
+  }
+
+  function stopMic() {
+    wantListenRef.current = false;
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    const rec = recRef.current;
+    recRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onend = null;
+      rec.onerror = null;
+      try {
+        rec.stop();
+      } catch {}
+    }
+    stopMeter();
+    setListening(false);
+  }
+
+  function launchRec() {
+    const w = window as SpeechWin;
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor || !wantListenRef.current) return;
+
+    const rec = new Ctor();
+    rec.lang = "en-IN";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    lastErrRef.current = "";
+
+    rec.onresult = (e) => {
+      let interim = "";
+      let finals = finalTextRef.current;
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        const txt = res?.[0]?.transcript || "";
+        if (!txt) continue;
+        if (res.isFinal) finals = appendChunk(finals, txt);
+        else interim = joinParts(interim, txt);
+      }
+      finalTextRef.current = finals;
+      setInput(joinParts(baseTextRef.current, finals, interim));
+    };
+
+    rec.onerror = (e) => {
+      const code = e?.error || "";
+      lastErrRef.current = code;
+      if (FATAL_MIC_ERRS.has(code)) {
+        setMicErr(
+          code === "audio-capture"
+            ? "No microphone detected."
+            : "Microphone permission blocked. Allow mic access in browser settings.",
+        );
+        stopMic();
+      }
+    };
+
+    rec.onend = () => {
+      if (!wantListenRef.current) {
+        stopMeter();
+        setListening(false);
+        return;
+      }
+      if (FATAL_MIC_ERRS.has(lastErrRef.current)) {
+        stopMic();
+        return;
+      }
+      baseTextRef.current = joinParts(baseTextRef.current, finalTextRef.current);
+      finalTextRef.current = "";
+      restartTimerRef.current = setTimeout(() => {
+        if (wantListenRef.current) launchRec();
+      }, 150);
+    };
+
+    recRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      stopMic();
+      setMicErr("Could not start microphone.");
+    }
+  }
+
+  function toggleMic() {
+    setMicErr("");
+    if (listening) {
+      stopMic();
+      return;
+    }
+    const w = window as SpeechWin;
+    if (!(w.SpeechRecognition || w.webkitSpeechRecognition)) return;
+    baseTextRef.current = input.trim();
+    finalTextRef.current = "";
+    wantListenRef.current = true;
+    setListening(true);
+    launchRec();
+    startMeter();
+  }
 
   useEffect(() => {
     const w = window as SpeechWin;
@@ -76,6 +274,14 @@ export default function ChatPage() {
         setCart(c);
       })
       .catch(() => router.replace("/login"));
+
+    return () => {
+      stopMic();
+      chatAbortRef.current?.abort();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
   }, [router]);
 
   useEffect(() => {
@@ -114,6 +320,15 @@ export default function ChatPage() {
     };
   }, [liveOrd?.order_id, liveOrd?.status]);
 
+  function toggleSpeak() {
+    setSpeakOn((prev) => {
+      if (prev && typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      return !prev;
+    });
+  }
+
   function speak(txt: string) {
     if (!speakOn || typeof window === "undefined" || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
@@ -122,39 +337,21 @@ export default function ChatPage() {
     window.speechSynthesis.speak(utt);
   }
 
-  function toggleMic() {
-    const w = window as SpeechWin;
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) return;
-    if (listening && recRef.current) {
-      recRef.current.stop();
-      setListening(false);
-      return;
-    }
-    const rec = new Ctor();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    rec.onresult = (e) => {
-      const spoken = e.results[0]?.[0]?.transcript || "";
-      if (spoken) setInput((cur) => (cur ? `${cur} ${spoken}` : spoken));
-    };
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    recRef.current = rec;
-    setListening(true);
-    rec.start();
-  }
-
   async function sendText(text: string) {
     const clean = text.trim();
     if (!clean || busy) return;
+    stopMic();
     setInput("");
+    setMicErr("");
     setCartErr("");
     setPreview(null);
     setBusy(true);
     setLiveTools([]);
     setLiveText("");
+
+    chatAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    chatAbortRef.current = ctrl;
 
     setMsgs((cur) => [...cur, { id: `u_${Date.now()}`, role: "user", text: clean }]);
     const tools: ToolTrace[] = [];
@@ -195,6 +392,7 @@ export default function ChatPage() {
             setLiveText(full);
           }
         },
+        ctrl.signal,
       );
       const reply = full || "Done.";
       setMsgs((cur) => [
@@ -205,6 +403,7 @@ export default function ChatPage() {
       const c = await apiFetch<Cart>("/api/cart");
       setCart(c);
     } catch (ex) {
+      if (ctrl.signal.aborted) return;
       setMsgs((cur) => [
         ...cur,
         {
@@ -214,9 +413,11 @@ export default function ChatPage() {
         },
       ]);
     } finally {
-      setLiveText("");
-      setLiveTools([]);
-      setBusy(false);
+      if (chatAbortRef.current === ctrl) {
+        setLiveText("");
+        setLiveTools([]);
+        setBusy(false);
+      }
     }
   }
 
@@ -226,15 +427,20 @@ export default function ChatPage() {
   }
 
   async function resetChat() {
+    stopMic();
+    chatAbortRef.current?.abort();
     await apiFetch("/api/chat/history", { method: "DELETE" });
     setMsgs([]);
     setPreview(null);
     setLiveOrd(null);
+    setBusy(false);
   }
 
   async function updateQty(dishId: string, qty: number) {
+    if (cartBusy || qty < 0 || qty > 50) return;
     setCartErr("");
     setPreview(null);
+    setCartBusy(true);
     try {
       const c = await apiFetch<Cart>("/api/cart/items", {
         method: "POST",
@@ -243,22 +449,28 @@ export default function ChatPage() {
       setCart(c);
     } catch (ex) {
       setCartErr(ex instanceof Error ? ex.message : "Update failed");
+    } finally {
+      setCartBusy(false);
     }
   }
 
   async function runPreview() {
     setCartErr("");
+    setCartBusy(true);
     try {
       const p = await apiFetch<Preview>("/api/orders/preview", { method: "POST" });
       setPreview(p);
     } catch (ex) {
       setCartErr(ex instanceof Error ? ex.message : "Preview failed");
+    } finally {
+      setCartBusy(false);
     }
   }
 
   async function confirmManualOrder() {
-    if (!preview?.cfm_id) return;
+    if (!preview?.cfm_id || cartBusy) return;
     setCartErr("");
+    setCartBusy(true);
     try {
       const o = await apiFetch<Ord>("/api/orders", {
         method: "POST",
@@ -273,6 +485,8 @@ export default function ChatPage() {
       setCart({ ok: true, items: [], subtotal: 0 });
     } catch (ex) {
       setCartErr(ex instanceof Error ? ex.message : "Order failed");
+    } finally {
+      setCartBusy(false);
     }
   }
 
@@ -294,7 +508,7 @@ export default function ChatPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setSpeakOn((v) => !v)}
+              onClick={toggleSpeak}
               className={`btn py-1 text-xs ${speakOn ? "btn-brand" : "btn-ghost"}`}
             >
               {speakOn ? "Voice on" : "Voice off"}
@@ -401,14 +615,52 @@ export default function ChatPage() {
           <div ref={endRef} />
         </div>
 
+        {listening && (
+          <div className="flex items-center justify-between gap-3 border-t border-orange-200 bg-orange-50 px-4 py-2 text-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--brand)] opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[var(--brand)]" />
+              </span>
+              <div className="flex items-center gap-1" aria-label="Voice level">
+                {bars.map((h, i) => (
+                  <span
+                    key={i}
+                    className={`voice-bar ${meterLive ? "" : "voice-bar-idle"}`}
+                    style={
+                      meterLive
+                        ? { transform: `scaleY(${h})` }
+                        : { animationDelay: BAR_DELAYS[i] }
+                    }
+                  />
+                ))}
+              </div>
+              <span className="font-semibold text-[var(--brand-dark)]">
+                {meterLive && speaking ? "Speaking..." : "Listening... tap Stop when done"}
+              </span>
+            </div>
+            <button type="button" onClick={stopMic} className="font-semibold text-[var(--brand)] hover:underline">
+              Stop
+            </button>
+          </div>
+        )}
+
+        {micErr && (
+          <div className="border-t border-red-200 bg-[var(--err-bg)] px-4 py-1.5 text-xs text-[var(--err)]">
+            {micErr}
+          </div>
+        )}
+
         <form onSubmit={onSubmit} className="flex gap-2 border-t border-[var(--line)] p-3">
           {voiceOk && (
             <button
               type="button"
               onClick={toggleMic}
               disabled={busy}
-              className={`btn shrink-0 px-3 text-xs ${listening ? "btn-brand" : "btn-ghost"}`}
+              aria-pressed={listening}
+              className={`btn shrink-0 gap-1.5 px-3 text-xs ${listening ? "btn-brand" : "btn-ghost"}`}
             >
+              {listening && <span className="h-2 w-2 animate-pulse rounded-full bg-white" />}
               {listening ? "Stop" : "Mic"}
             </button>
           )}
@@ -417,7 +669,14 @@ export default function ChatPage() {
             placeholder="Order or swap..."
             value={input}
             disabled={busy}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInput(val);
+              if (listening) {
+                baseTextRef.current = val.trim();
+                finalTextRef.current = "";
+              }
+            }}
           />
           <button className="btn btn-brand shrink-0" disabled={busy || !input.trim()}>
             Send
@@ -443,11 +702,19 @@ export default function ChatPage() {
                   <div className="text-xs text-[var(--muted)]">₹{x.price} each</div>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button onClick={() => updateQty(x.dish_id, x.qty - 1)} className="h-6 w-6 rounded border border-[var(--line)] text-xs">
+                  <button
+                    disabled={cartBusy}
+                    onClick={() => updateQty(x.dish_id, x.qty - 1)}
+                    className="h-6 w-6 rounded border border-[var(--line)] text-xs disabled:opacity-40"
+                  >
                     -
                   </button>
                   <span className="w-5 text-center text-xs font-semibold">{x.qty}</span>
-                  <button onClick={() => updateQty(x.dish_id, x.qty + 1)} className="h-6 w-6 rounded border border-[var(--line)] text-xs">
+                  <button
+                    disabled={cartBusy || x.qty >= 50}
+                    onClick={() => updateQty(x.dish_id, x.qty + 1)}
+                    className="h-6 w-6 rounded border border-[var(--line)] text-xs disabled:opacity-40"
+                  >
                     +
                   </button>
                 </div>
@@ -460,8 +727,8 @@ export default function ChatPage() {
             </div>
 
             {!preview && (
-              <button onClick={runPreview} className="btn btn-brand w-full">
-                Preview order
+              <button disabled={cartBusy} onClick={runPreview} className="btn btn-brand w-full">
+                {cartBusy ? "Loading..." : "Preview order"}
               </button>
             )}
           </div>
@@ -495,7 +762,7 @@ export default function ChatPage() {
                 {w}
               </div>
             ))}
-            <button onClick={confirmManualOrder} className="btn btn-brand w-full">
+            <button disabled={cartBusy} onClick={confirmManualOrder} className="btn btn-brand w-full">
               {preview.needs_high_confirm ? "Confirm high-value order" : "Confirm & place order"}
             </button>
           </div>

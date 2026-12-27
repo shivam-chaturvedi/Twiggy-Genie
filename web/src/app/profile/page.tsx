@@ -59,9 +59,15 @@ export default function ProfilePage() {
   }
 
   function copyTok() {
-    navigator.clipboard.writeText(getToken());
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    const tok = getToken();
+    if (!tok || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(tok)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => setErr("Clipboard blocked. Copy token from browser storage."));
   }
 
   if (!prof) {

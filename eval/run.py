@@ -52,6 +52,10 @@ def check_intent(intent: dict, reply: str, cart: dict, orders: list[dict]) -> tu
     fails = []
     low = (reply or "").lower()
 
+    if not reply or reply.startswith("LLM request failed:") or reply.startswith("Gemini rate limit"):
+        fails.append(reply[:80] or "empty reply")
+        return False, fails
+
     if exp.get("asks_clarifying_question") and "?" not in reply:
         fails.append("expected clarifying question")
 
@@ -134,7 +138,7 @@ def main():
         done_ids = {int(r["id"]) for r in results}
         print(f"resuming with {len(done_ids)} completed intents")
 
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=120.0) as client:
         for idx, item in enumerate(intents):
             if item["id"] in done_ids:
                 continue
