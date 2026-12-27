@@ -219,15 +219,15 @@ Executed end to end with `gemini-3.5-flash-lite` and `FIXED_NOW="2026-12-27T19:3
 
 | Metric | Value |
 | --- | --- |
-| **Intents Run** | `20` (intents `#01`–`#20`) |
-| **Passed** | `20 / 20` (**100.0%**) |
+| **Intents Run** | `30` (intents `#01`–`#30`) |
+| **Passed** | `30 / 30` (**100.0%**) |
 | **Constraint Violations** | `0` (allergens, diet, Jain, prompt injection) |
-| **Avg Tool Calls / Intent** | `3.25` |
-| **Avg Latency / Intent** | `35.08s` (local API → Neon `us-east-2` + Gemini) |
-| **Total Gemini Requests** | `81` (`0` rate limits / `0` retries) |
-| **Avg Cost / Intent** | `$0.003051` (at `$0.30`/1M input, `$2.50`/1M output) |
+| **Avg Tool Calls / Intent** | `3.4` |
+| **Avg Latency / Intent** | `35.25s` (local API → Neon `us-east-2` + Gemini) |
+| **Total Gemini Requests** | `126` (`0` rate limits / `0` retries) |
+| **Avg Cost / Intent** | `$0.003186` (at `$0.30`/1M input, `$2.50`/1M output) |
 
-Run or resume more intents anytime:
+Run the remaining 10 intents anytime:
 
 ```bash
 api/.venv/bin/python eval/run.py --limit 40 --delay 2 --resume
@@ -237,7 +237,7 @@ api/.venv/bin/python eval/run.py --limit 40 --delay 2 --resume
 
 - **Tools used**: Antigravity (coding assistant) during implementation, debugging, code review, and browser QA; Gemini (`gemini-3.5-flash-lite`) inside Genie at runtime and for evals.
 - **How AI helped**: Scaffolded the FastAPI + `mcp` v2.4.1 server and Next.js frontend, drafted pytest suites (guardrails + fake-LLM agent tests), diagnosed live issues (`mcp` v2 `MCPServer` / `structured_content` rename, `role="user"` + `thought_signature` + `function_call.id` for Gemini tool responses, `FIXED_NOW` vs UTC `ord_status`, CORS for `127.0.0.1:3000`, continuous voice mic deduplication), ran real-browser QA, and wrote `README.md` / `ARCHITECTURE.md`.
-- **Verification**: All backend tests (`13/13`), Next.js builds (`9/9`), Neon DB seeding/row checks (`120` restaurants, `3,000` dishes, `0` duplicates), live `/mcp` checks via MCP Inspector CLI & `ClientSession`, and the 20-intent eval (`20/20`, `0` violations) were actually executed and confirmed against live output.
+- **Verification**: All backend tests (`13/13`), Next.js builds (`9/9`), Neon DB seeding/row checks (`120` restaurants, `3,000` dishes, `0` duplicates), live `/mcp` checks via MCP Inspector CLI & `ClientSession`, and the 30-intent eval (`30/30`, `0` violations) were actually executed and confirmed against live output.
 
 ## Documentation
 

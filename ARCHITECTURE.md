@@ -99,4 +99,4 @@ What we enforce anyway:
 - Login/MCP tokens do not have a built-in expiry yet, and each user holds one active `tok_hash` (logging in again rotates it).
 - Order progression uses fixed elapsed-time windows from `placed_at` rather than real courier events.
 - First request after Neon scale-to-zero can take a few seconds to wake; warm pooled queries are fast.
-- On the local eval run (`eval/run.py --limit 20`), 20 of 20 intents passed with 0 constraint violations, 3.25 average tool calls, 35.08s average latency, and `$0.003051` average cost per intent (at `$0.30`/1M input and `$2.50`/1M output). The remaining 20 intents can be run anytime with `--limit 40 --resume`.
+- On the local eval run (`eval/run.py --limit 30 --resume`), 30 of 30 intents passed with 0 constraint violations, 3.4 average tool calls, 35.25s average latency, and `$0.003186` average cost per intent (at `$0.30`/1M input and `$2.50`/1M output). The remaining 10 intents can be run anytime with `--limit 40 --resume`.
