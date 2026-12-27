@@ -1,6 +1,12 @@
 .venv/
 .env
+.env*
+.vercel/
 .pytest_cache/
-tests/
 __pycache__/
+**/__pycache__/
+tests/
+seed.py
 *.db
+*.pyc
+.gitignore

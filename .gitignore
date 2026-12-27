@@ -7,6 +7,7 @@ api/app/__pycache__/
 api/tests/__pycache__/
 web/.next/
 web/node_modules/
+web/.env
 web/.env.local
 web/.vercel/
 .env
@@ -16,3 +17,5 @@ web/.vercel/
 *.db
 .pytest_cache/
 eval/results.json
+ARCHITECTURE.md
+.env.example
