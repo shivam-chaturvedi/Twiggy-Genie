@@ -86,6 +86,11 @@ Both `/mcp` and `/mcp/` respond directly without HTTP 307 redirects. Missing or 
 | `track_order` | Real-time status computed from UTC `placed_at` (isolated to owning user) |
 | `cancel_order` | Cancels order owned by user only if status is `PLACED` or `ACCEPTED` |
 
+## Test Logins & Tokens
+
+- **Web app**: Open https://twiggy-genie-fe.vercel.app/signup to create a fresh account with any diet, allergens, city, and budget (no shared password is hardcoded in the repo).
+- **Automated / MCP test token**: Call `/api/eval/token` below to create an isolated test user and receive a bearer token valid on `/mcp` and `/api/*`.
+
 ## Getting a Test Token
 
 ```bash
@@ -227,3 +232,13 @@ Run or resume more intents anytime:
 ```bash
 api/.venv/bin/python eval/run.py --limit 40 --delay 2 --resume
 ```
+
+## AI Usage Log
+
+- **Tools used**: Antigravity (coding assistant) during implementation, debugging, code review, and browser QA; Gemini (`gemini-3.5-flash-lite`) inside Genie at runtime and for evals.
+- **How AI helped**: Scaffolded the FastAPI + `mcp` v2.4.1 server and Next.js frontend, drafted pytest suites (guardrails + fake-LLM agent tests), diagnosed live issues (`mcp` v2 `MCPServer` / `structured_content` rename, `role="user"` + `thought_signature` + `function_call.id` for Gemini tool responses, `FIXED_NOW` vs UTC `ord_status`, CORS for `127.0.0.1:3000`, continuous voice mic deduplication), ran real-browser QA, and wrote `README.md` / `ARCHITECTURE.md`.
+- **Verification**: All backend tests (`13/13`), Next.js builds (`9/9`), Neon DB seeding/row checks (`120` restaurants, `3,000` dishes, `0` duplicates), live `/mcp` checks via MCP Inspector CLI & `ClientSession`, and the 20-intent eval (`20/20`, `0` violations) were actually executed and confirmed against live output.
+
+## Documentation
+
+- See [ARCHITECTURE.md](ARCHITECTURE.md) for the request flow, data model, confirmation-ID design, guardrails, trade-offs, and known limits.

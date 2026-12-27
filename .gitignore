@@ -17,8 +17,6 @@ web/.vercel/
 *.db
 .pytest_cache/
 eval/results.json
-ARCHITECTURE.md
-.env.example
 .agents/
 .agents/**
 .aider-desk/
